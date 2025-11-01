@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Selector de Color - CMYK, RGB, Pantone, PDF Export</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #f4f4f4;
+  margin: 0;
+  padding: 20px;
+  color: #333;
+}
+h1 {
+  text-align: center;
+}
+.container {
+  display: flex;
+  gap: 30px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.panel {
+  background: #fff;
+  padding: 20px;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+  width: 420px;
+}
+.color-preview {
+  width: 100%;
+  height: 100px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  border: 1px solid #ccc;
+}
+input[type="file"], button {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: #0078d4;
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+button:hover {
+  background: #005fa3;
+}
+.color-info div {
+  margin: 6px 0;
+}
+.combo-section {
+  margin-bottom: 20px;
+}
+.combo-section h4 {
+  margin-bottom: 5px;
+  font-size: 16px;
+  color: #555;
+  border-bottom: 1px solid #ddd;
+  padding-bottom: 3px;
+}
+.combos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.combo {
+  width: 60px;
+  height: 60px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+}
+canvas {
+  max-width: 100%;
+  border-radius: 8px;
+  cursor: crosshair;
+}
+.action-buttons {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+</style>
+</head>
+<body>
+<h1>🎨 Selector de Color CMYK, RGB y Pantone</h1>
+
+<div class="container">
+  <!-- Panel principal -->
+  <div class="panel">
+    <div class="color-preview" id="colorPreview"></div>
+    <button id="pickColor">Usar cuentagotas</button><br>
+    <input type="file" id="imageUpload" accept="image/*">
+    <canvas id="imageCanvas"></canvas>
+
+    <div class="color-info" id="colorInfo">
+      <div><strong>HEX:</strong> <span id="hexValue">#FFFFFF</span></div>
+      <div><strong>RGB:</strong> <span id="rgbValue">255, 255, 255</span></div>
+      <div><strong>CMYK:</strong> <span id="cmykValue">0%, 0%, 0%, 0%</span></div>
+      <div><strong>Pantone (aprox):</strong> <span id="pantoneValue">P 000-1 C</span></div>
+    </div>
+
+    <div class="action-buttons">
+      <button id="copyColor">📋 Copiar valores</button>
+      <button id="exportPDF">📄 Exportar PDF</button>
+    </div>
+  </div>
+
+  <!-- Panel combinaciones -->
+  <div class="panel">
+    <h3>Combinaciones de color</h3>
+    <div id="combosContainer"></div>
+  </div>
+</div>
+
+<!-- Librería jsPDF -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<script>
+// ===========================
+// Funciones de conversión
+// ===========================
+function rgbToHex(r, g, b) {
+  return "#" + [r, g, b].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+function rgbToCmyk(r, g, b) {
+  let c = 1 - (r / 255);
+  let m = 1 - (g / 255);
+  let y = 1 - (b / 255);
+  let k = Math.min(c, m, y);
+  c = ((c - k) / (1 - k)) || 0;
+  m = ((m - k) / (1 - k)) || 0;
+  y = ((y - k) / (1 - k)) || 0;
+  return {
+    c: Math.round(c * 100),
+    m: Math.round(m * 100),
+    y: Math.round(y * 100),
+    k: Math.round(k * 100)
+  };
+}
+
+function approximatePantone(r, g, b) {
+  const avg = (r + g + b) / 3;
+  if (avg > 240) return "P 000-1 C (Blanco)";
+  if (avg > 200) return "P 108-1 C (Pastel)";
+  if (avg > 150) return "P 123-16 C (Claro)";
+  if (avg > 100) return "P 165-7 C (Medio)";
+  if (avg > 50)  return "P 7545 C (Oscuro)";
+  return "P 426 C (Negro)";
+}
+
+// ===========================
+// Actualizar visualización
+// ===========================
+let currentColor = {r:255, g:255, b:255, hex:'#FFFFFF'};
+
+function updateColor(r, g, b) {
+  const hex = rgbToHex(r, g, b);
+  const cmyk = rgbToCmyk(r, g, b);
+  const pantone = approximatePantone(r, g, b);
+
+  currentColor = {r, g, b, hex, cmyk, pantone};
+
+  document.getElementById("colorPreview").style.backgroundColor = hex;
+  document.getElementById("hexValue").textContent = hex;
+  document.getElementById("rgbValue").textContent = `${r}, ${g}, ${b}`;
+  document.getElementById("cmykValue").textContent = `${cmyk.c}%, ${cmyk.m}%, ${cmyk.y}%, ${cmyk.k}%`;
+  document.getElementById("pantoneValue").textContent = pantone;
+
+  generateCombinations(hex);
+}
+
+// ===========================
+// Cuentagotas
+// ===========================
+document.getElementById("pickColor").addEventListener("click", async () => {
+  if (!window.EyeDropper) {
+    alert("Tu navegador no soporta la API EyeDropper.");
+    return;
+  }
+  const eyeDropper = new EyeDropper();
+  const result = await eyeDropper.open();
+  const color = result.sRGBHex;
+  const r = parseInt(color.slice(1,3), 16);
+  const g = parseInt(color.slice(3,5), 16);
+  const b = parseInt(color.slice(5,7), 16);
+  updateColor(r, g, b);
+});
+
+// ===========================
+// Subir imagen y elegir color
+// ===========================
+const canvas = document.getElementById("imageCanvas");
+const ctx = canvas.getContext("2d");
+document.getElementById("imageUpload").addEventListener("change", e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    canvas.width = img.width;
+    canvas.height = img.height;
+    ctx.drawImage(img, 0, 0);
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+canvas.addEventListener("click", e => {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  const pixel = ctx.getImageData(x, y, 1, 1).data;
+  updateColor(pixel[0], pixel[1], pixel[2]);
+});
+
+// ===========================
+// Combinaciones de color
+// ===========================
+function generateCombinations(hex) {
+  const combosContainer = document.getElementById("combosContainer");
+  combosContainer.innerHTML = "";
+
+  const baseColor = hexToRgb(hex);
+  if (!baseColor) return;
+
+  const {r, g, b} = baseColor;
+  const hsl = rgbToHsl(r, g, b);
+
+  const complementarios = [adjustHue(hsl, 180)];
+  const analogos = [adjustHue(hsl, -30), adjustHue(hsl, 30)];
+  const triadas = [adjustHue(hsl, 120), adjustHue(hsl, -120)];
+  const monocromaticos = [
+    adjustBrightness(r, g, b, 0.5),
+    adjustBrightness(r, g, b, 0.8),
+    adjustBrightness(r, g, b, 1.2),
+    adjustBrightness(r, g, b, 1.5)
+  ];
+
+  currentColor.combinations = {
+    complementarios: [rgbToHexFromHSL(complementarios[0])],
+    analogos: analogos.map(rgbToHexFromHSL),
+    triadas: triadas.map(rgbToHexFromHSL),
+    monocromaticos
+  };
+
+  addColorSection("Complementarios", currentColor.combinations.complementarios, combosContainer);
+  addColorSection("Análogos", currentColor.combinations.analogos, combosContainer);
+  addColorSection("Triadas", currentColor.combinations.triadas, combosContainer);
+  addColorSection("Monocromáticos", currentColor.combinations.monocromaticos, combosContainer);
+}
+
+// ===========================
+// Utilidades de color
+// ===========================
+function hexToRgb(hex) {
+  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  return result ? {
+    r: parseInt(result[1], 16),
+    g: parseInt(result[2], 16),
+    b: parseInt(result[3], 16)
+  } : null;
+}
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r,g,b), min = Math.min(r,g,b);
+  let h, s, l = (max + min) / 2;
+  if(max === min){ h = s = 0; } 
+  else {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch(max){
+      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+      case g: h = (b - r) / d + 2; break;
+      case b: h = (r - g) / d + 4; break;
+    }
+    h *= 60;
+  }
+  return {h, s, l};
+}
+function hslToRgb(h, s, l) {
+  let r, g, b;
+  if(s === 0){ r = g = b = l; } 
+  else {
+    const hue2rgb = (p, q, t) => {
+      if(t < 0) t += 1;
+      if(t > 1) t -= 1;
+      if(t < 1/6) return p + (q - p) * 6 * t;
+      if(t < 1/2) return q;
+      if(t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+      return p;
+    };
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h / 360 + 1/3);
+    g = hue2rgb(p, q, h / 360);
+    b = hue2rgb(p, q, h / 360 - 1/3);
+  }
+  return {r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255)};
+}
+function adjustHue(hsl, deg) {
+  return {h: (hsl.h + deg + 360) % 360, s: hsl.s, l: hsl.l};
+}
+function rgbToHexFromHSL(hsl) {
+  const rgb = hslToRgb(hsl.h, hsl.s, hsl.l);
+  return rgbToHex(rgb.r, rgb.g, rgb.b);
+}
+function adjustBrightness(r, g, b, factor) {
+  return rgbToHex(
+    Math.min(255, r * factor),
+    Math.min(255, g * factor),
+    Math.min(255, b * factor)
+  );
+}
+function addColorSection(title, colors, container) {
+  const section = document.createElement("div");
+  section.className = "combo-section";
+  const h4 = document.createElement("h4");
+  h4.textContent = title;
+  section.appendChild(h4);
+
+  const comboDiv = document.createElement("div");
+  comboDiv.className = "combos";
+  colors.forEach(hex => {
+    const div = document.createElement("div");
+    div.className = "combo";
+    div.style.backgroundColor = hex;
+    div.title = hex;
+    comboDiv.appendChild(div);
+  });
+  section.appendChild(comboDiv);
+  container.appendChild(section);
+}
+
+// ===========================
+// Copiar valores
+// ===========================
+document.getElementById("copyColor").addEventListener("click", () => {
+  const text = `
+HEX: ${currentColor.hex}
+RGB: ${currentColor.r}, ${currentColor.g}, ${currentColor.b}
+CMYK: ${currentColor.cmyk.c}%, ${currentColor.cmyk.m}%, ${currentColor.cmyk.y}%, ${currentColor.cmyk.k}%
+Pantone: ${currentColor.pantone}
+  `.trim();
+  navigator.clipboard.writeText(text);
+  alert("🎨 Valores copiados al portapapeles");
+});
+
+// ===========================
+// Exportar a PDF
+// ===========================
+document.getElementById("exportPDF").addEventListener("click", () => {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+
+  doc.setFontSize(16);
+  doc.text("Informe de Color", 20, 20);
+
+  doc.setFontSize(12);
+  doc.text(`HEX: ${currentColor.hex}`, 20, 40);
+  doc.text(`RGB: ${currentColor.r}, ${currentColor.g}, ${currentColor.b}`, 20, 50);
+  doc.text(`CMYK: ${currentColor.cmyk.c}%, ${currentColor.cmyk.m}%, ${currentColor.cmyk.y}%, ${currentColor.cmyk.k}%`, 20, 60);
+  doc.text(`Pantone: ${currentColor.pantone}`, 20, 70);
+
+  // Color principal
+  doc.setFillColor(currentColor.r, currentColor.g, currentColor.b);
+  doc.rect(150, 35, 40, 40, "F");
+
+  let y = 90;
+  for (const [title, colors] of Object.entries(currentColor.combinations || {})) {
+    doc.setFontSize(14);
+    doc.text(title.charAt(0).toUpperCase() + title.slice(1), 20, y);
+    y += 5;
+    let x = 20;
+    colors.forEach(hex => {
+      const rgb = hexToRgb(hex);
+      doc.setFillColor(rgb.r, rgb.g, rgb.b);
+      doc.rect(x, y, 15, 15, "F");
+      x += 20;
+    });
+    y += 25;
+  }
+
+  doc.save(`color_${currentColor.hex.replace("#", "")}.pdf`);
+});
+</script>
+</body>
+</html>
